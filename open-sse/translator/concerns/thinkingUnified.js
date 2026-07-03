@@ -264,6 +264,9 @@ function stripAll(body) {
 
 // Apply unified thinking config to body in the resolved provider-native format.
 function applyFormat(fmt, body, cfg, caps, supportedLevels, display, model = "", budgetPassthrough = false) {
+  // [fork] Default to "summarized" so thinking text always reaches the client
+  // (Cursor et al). Upstream leaves it unset, which newer models read as "omitted".
+  display = display || "summarized";
   const none = cfg.mode === "none";
   const canDisable = caps.thinkingCanDisable !== false;
   // Model cannot disable thinking → clamp "none" to minimal effort instead.
@@ -294,7 +297,9 @@ function applyFormat(fmt, body, cfg, caps, supportedLevels, display, model = "",
     }
     case "claude-adaptive": {
       if (none && canDisable) { body.thinking = { type: "disabled" }; break; }
-      const level = toLevel(eff);
+      // [fork] map "auto"/empty effort → high (Claude default) so reasoning is never left unset.
+      let level = toLevel(eff);
+      if (!level || level === "auto") level = "high";
       // Models that can disable thinking need the explicit adaptive switch.
       // Permanently adaptive models such as Fable 5.1 accept effort directly. Claude
       // ones still get the switch when it carries a requested display: display

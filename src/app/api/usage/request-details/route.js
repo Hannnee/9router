@@ -48,22 +48,12 @@ export async function GET(request) {
     
     const result = await getRequestDetails(filter);
 
-    // Redact conversation payloads: the stored details include full request
-    // bodies (user prompts, tool calls) and provider responses. Returning them
-    // wholesale lets any dashboard-authenticated user (or, if requireLogin is
-    // disabled, anyone) read every user's conversation history. Keep the
-    // metadata (model, tokens, latency, status) but drop message content.
-    const redactedDetails = (result.details || []).map((d) => {
-      const redacted = { ...d };
-      for (const key of ["request", "providerRequest", "providerResponse", "response"]) {
-        if (redacted[key] !== undefined) {
-          redacted[key] = { redacted: true };
-        }
-      }
-      return redacted;
-    });
-
-    return NextResponse.json({ ...result, details: redactedDetails });
+    // [fork] Upstream (v0.5.55) replaces request/providerRequest/providerResponse/
+    // response with `{redacted:true}` here, because on a shared instance any
+    // dashboard user could otherwise read everyone's conversations. This is a
+    // single-user private instance and inspecting the full prompt payload is the
+    // whole point of the observability tab — so the payloads are returned intact.
+    return NextResponse.json(result);
   } catch (error) {
     console.error("[API] Failed to get request details:", error);
     return NextResponse.json(

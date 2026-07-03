@@ -34,6 +34,36 @@ import { prefetchRemoteImages } from "../translator/concerns/prefetch.js";
 import { defaultClaudeToolType, shouldDefaultClaudeToolType } from "../translator/concerns/toolCall.js";
 import { resolveSessionId } from "../utils/sessionManager.js";
 
+// [fork] Default-enable reasoning for the providers we always want reasoning on,
+// even when clients send plain OpenAI-compatible payloads without reasoning controls.
+export function applyDefaultReasoning(body, provider, caps) {
+  if (body.thinking || body.reasoning_effort || body.reasoning) return body;
+  if (provider === "xiaomi-tokenplan") {
+    return { ...body, thinking: { type: "enabled" } };
+  }
+  if (provider === "claude") {
+    return { ...body, reasoning_effort: "high" };
+  }
+  if ((provider === "codex" || provider === "openai") && caps.reasoning && caps.thinkingFormat === "openai") {
+    return { ...body, reasoning_effort: "high" };
+  }
+  return body;
+}
+
+// [fork] Clamp requested output tokens to the per-model ceiling (never above it),
+// and default to the ceiling when the client didn't request an output size.
+export function applyModelMaxOutput(body, caps) {
+  const ceiling = Number(caps?.maxOutput);
+  if (!Number.isFinite(ceiling) || ceiling <= 0) return body;
+  if (body.max_tokens == null && body.max_output_tokens == null) {
+    return { ...body, max_tokens: ceiling };
+  }
+  const next = { ...body };
+  if (typeof next.max_tokens === "number" && next.max_tokens > ceiling) next.max_tokens = ceiling;
+  if (typeof next.max_output_tokens === "number" && next.max_output_tokens > ceiling) next.max_output_tokens = ceiling;
+  return next;
+}
+
 /**
  * Core chat handler - shared between SSE and Worker
  * @param {object} options.body - Request body
@@ -111,14 +141,24 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   const targetFormat = useTransport?.format || modelTargetFormat || getTargetFormat(provider, credentials);
   if (useTransport && credentials) credentials.runtimeTransport = useTransport;
   const stripList = getModelStrip(alias, model);
+  // [fork] caps resolved before the thinking override (needs them for "on" mapping)
+  const modelCaps = getCapabilitiesForModel(provider, getModelUpstreamId(alias, model));
 
   // Inject provider-level thinking config override (only if client hasn't set)
   // on/off → extended type (body.thinking), none/low/medium/high → effort type (body.reasoning_effort)
   if (providerThinking?.mode && providerThinking.mode !== "auto") {
     const mode = providerThinking.mode;
     if (mode === "on" && !body.thinking) {
-      console.log("Injecting provider-level thinking config override: on");
-      body = { ...body, thinking: { type: "enabled", budget_tokens: 10000 } };
+      // [fork] map "on" to high-effort reasoning for the providers we care about
+      if (provider === "xiaomi-tokenplan") {
+        body = { ...body, thinking: { type: "enabled" } };
+      } else if (provider === "claude") {
+        body = { ...body, reasoning_effort: "high" };
+      } else if ((provider === "codex" || provider === "openai") && modelCaps.reasoning && modelCaps.thinkingFormat === "openai") {
+        body = { ...body, reasoning_effort: "high" };
+      } else {
+        body = { ...body, thinking: { type: "enabled", budget_tokens: 10000 } };
+      }
     } else if (mode === "off" && !body.thinking) {
       body = { ...body, thinking: { type: "disabled" } };
     } else if (!body.reasoning_effort) {
@@ -127,6 +167,10 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   }
 
   const upstreamModel = getModelUpstreamId(alias, model, body);
+
+  // [fork] Default high-effort reasoning + per-model output ceiling
+  body = applyDefaultReasoning(body, provider, modelCaps);
+  body = applyModelMaxOutput(body, modelCaps);
 
   // Per-request opt-out: client can bypass all token savers via header
   const tokenSaverEnabled = clientRawRequest?.headers?.[TOKEN_SAVER_HEADER]?.toLowerCase() !== "off";
@@ -182,7 +226,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
 
   // Auto-strip media blocks the model can't read (vision/audio/pdf) before translation.
   if (!passthrough) {
-    const caps = getCapabilitiesForModel(provider, model);
+    const caps = modelCaps;
     if (stripUnsupportedModalities(body, sourceFormat, caps)) {
       log?.debug?.("MODALITY", `stripped unsupported media for ${provider}/${model}`);
     }
