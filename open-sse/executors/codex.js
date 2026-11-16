@@ -518,7 +518,8 @@ export class CodexExecutor extends BaseExecutor {
     if (!body.reasoning) {
       // [fork] don't force a default effort; only set reasoning when one is
       // resolved (Cursor's default-high is injected earlier by applyDefaultReasoning).
-      const effort = normalizeReasoningEffort(body.model, body.reasoning_effort || modelEffort);
+      // Lite transport always needs a reasoning object (reasoning.context below), so keep upstream's 'medium' there.
+      const effort = normalizeReasoningEffort(body.model, body.reasoning_effort || modelEffort || (responsesLite ? 'medium' : undefined));
       if (effort) {
         body.reasoning = responsesLite ? { effort } : { effort, summary: "auto" };
       }
